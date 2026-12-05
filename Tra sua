@@ -1,0 +1,460 @@
+import tkinter as tk
+from tkinter import ttk, messagebox
+from datetime import datetime
+from urllib.parse import quote
+import webbrowser
+
+
+MENU = {
+    "Trà sữa trân châu đường đen": 35000,
+    "Trà sữa Ô Long nướng": 38000,
+    "Trà đào cam sả": 35000,
+    "Trà vải lài": 32000,
+    "Matcha Latte kem cheese": 45000,
+    "Hồng trà sữa truyền thống": 30000,
+    "Sữa tươi trân châu đường đen": 40000,
+    "Trà dâu tằm pha lê tuyết": 39000,
+}
+
+SIZES = {
+    "M": 0,
+    "L": 7000,
+    "XL": 12000,
+}
+
+TOPPINGS = {
+    "Trân châu đen": 8000,
+    "Trân châu trắng": 10000,
+    "Kem cheese": 12000,
+    "Pudding trứng": 10000,
+    "Thạch dừa": 7000,
+    "Thạch củ năng": 10000,
+}
+
+SUGAR_LEVELS = ["100% đường", "70% đường", "50% đường", "30% đường", "0% đường"]
+ICE_LEVELS = ["100% đá", "70% đá", "50% đá", "Ít đá", "Đá riêng", "Không đá"]
+
+BANKS = ["MB", "VCB", "TCB", "ACB", "BIDV", "VPB", "TPB", "ICB", "VIB", "MSB"]
+
+
+def format_vnd(amount: int) -> str:
+    return f"{int(amount):,}đ".replace(",", ".")
+
+
+def parse_money(value: str) -> int:
+    digits = "".join(ch for ch in str(value) if ch.isdigit())
+    return int(digits) if digits else 0
+
+
+def round_half_up(value: float, step: int) -> int:
+    if step <= 0:
+        return int(round(value))
+    return int((value + step / 2) // step) * step
+
+
+class MilkTeaBillApp:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.root.title("🧋 App Tính Bill Trà Sữa")
+        self.root.geometry("1180x760")
+        self.root.minsize(1020, 680)
+        self.root.configure(bg="#FDF8F2")
+
+        self.orders = []
+        self.next_id = 1
+        self.paid_people = set()
+        self.latest_summary = None
+
+        self._setup_styles()
+        self._build_ui()
+        self._recalculate()
+
+    def _setup_styles(self):
+        style = ttk.Style()
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+
+        style.configure("TFrame", background="#FDF8F2")
+        style.configure("Card.TFrame", background="#FFFFFF")
+        style.configure("TLabelframe", background="#FFFFFF", foreground="#7B4B2A")
+        style.configure(
+            "TLabelframe.Label",
+            background="#FFFFFF",
+            foreground="#7B4B2A",
+            font=("Segoe UI", 10, "bold"),
+        )
+        style.configure("TLabel", background="#FFFFFF", foreground="#3A2318", font=("Segoe UI", 9))
+        style.configure("Header.TLabel", background="#FDF8F2", foreground="#5C3317", font=("Segoe UI", 16, "bold"))
+        style.configure("Price.TLabel", background="#FFFFFF", foreground="#C85A17", font=("Segoe UI", 11, "bold"))
+        style.configure("Stat.TLabel", background="#FFF6EC", foreground="#5C3317", font=("Segoe UI", 10, "bold"))
+        style.configure("TCheckbutton", background="#FFFFFF", foreground="#3A2318", font=("Segoe UI", 9))
+        style.configure("TRadiobutton", background="#FFFFFF", foreground="#3A2318", font=("Segoe UI", 9))
+        style.configure(
+            "Primary.TButton",
+            background="#A65E2E",
+            foreground="#FFFFFF",
+            font=("Segoe UI", 9, "bold"),
+            padding=(10, 6),
+        )
+        style.map("Primary.TButton", background=[("active", "#87481E")])
+        style.configure("Treeview", font=("Segoe UI", 9), rowheight=26)
+        style.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"), background="#F3E5D8", foreground="#5C3317")
+
+    def _build_ui(self):
+        # Thanh tiêu đề
+        top_bar = ttk.Frame(self.root)
+        top_bar.pack(fill="x", padx=14, pady=(10, 6))
+
+        ttk.Label(top_bar, text="🧋 Tính Bill Trà Sữa Nhóm", style="Header.TLabel").pack(side="left")
+        ttk.Button(top_bar, text="🗑 Xóa tất cả", command=self.clear_all).pack(side="right", padx=(6, 0))
+        ttk.Button(top_bar, text="✨ Nạp dữ liệu mẫu", command=self.load_sample_data).pack(side="right")
+
+        # Nội dung chính 2 cột
+        main = ttk.Frame(self.root)
+        main.pack(fill="both", expand=True, padx=14, pady=(0, 12))
+        main.columnconfigure(0, weight=11)
+        main.columnconfigure(1, weight=10)
+        main.rowconfigure(0, weight=1)
+
+        left_col = ttk.Frame(main)
+        left_col.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        left_col.rowconfigure(1, weight=1)
+        left_col.columnconfigure(0, weight=1)
+
+        right_col = ttk.Frame(main)
+        right_col.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        right_col.rowconfigure(2, weight=1)
+        right_col.columnconfigure(0, weight=1)
+
+        self._build_order_form(left_col)
+        self._build_order_list(left_col)
+        self._build_fee_settings(right_col)
+        self._build_bank_settings(right_col)
+        self._build_summary_panel(right_col)
+
+    def _build_order_form(self, parent):
+        box = ttk.LabelFrame(parent, text=" 1. Thêm món mới ", padding=10)
+        box.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        box.columnconfigure(1, weight=1)
+        box.columnconfigure(3, weight=1)
+
+        # Hàng 1: Người đặt & Món
+        ttk.Label(box, text="Người đặt:").grid(row=0, column=0, sticky="w", pady=3)
+        self.person_var = tk.StringVar()
+        ttk.Entry(box, textvariable=self.person_var).grid(row=0, column=1, sticky="ew", padx=(4, 10), pady=3)
+
+        ttk.Label(box, text="Giá gốc (VNĐ):").grid(row=0, column=2, sticky="w", pady=3)
+        self.base_price_var = tk.StringVar(value="35000")
+        self.base_price_var.trace_add("write", lambda *_: self._update_item_preview())
+        ttk.Entry(box, textvariable=self.base_price_var, width=14).grid(row=0, column=3, sticky="ew", padx=(4, 0), pady=3)
+
+        # Hàng 2: Tên món
+        ttk.Label(box, text="Tên món:").grid(row=1, column=0, sticky="w", pady=3)
+        self.drink_var = tk.StringVar(value=list(MENU.keys())[0])
+        drink_cb = ttk.Combobox(box, textvariable=self.drink_var, values=list(MENU.keys()))
+        drink_cb.grid(row=1, column=1, columnspan=3, sticky="ew", padx=(4, 0), pady=3)
+        drink_cb.bind("<<ComboboxSelected>>", self._on_drink_selected)
+
+        # Hàng 3: Size
+        ttk.Label(box, text="Size:").grid(row=2, column=0, sticky="w", pady=4)
+        size_frame = ttk.Frame(box, style="Card.TFrame")
+        size_frame.grid(row=2, column=1, columnspan=3, sticky="w", padx=(4, 0), pady=4)
+        self.size_var = tk.StringVar(value="M")
+        for sz, extra in SIZES.items():
+            label = f"{sz} (+{format_vnd(extra)})" if extra else f"{sz} (Chuẩn)"
+            ttk.Radiobutton(
+                size_frame,
+                text=label,
+                value=sz,
+                variable=self.size_var,
+                command=self._update_item_preview,
+            ).pack(side="left", padx=(0, 12))
+
+        # Hàng 4: Đường & Đá
+        ttk.Label(box, text="Đường:").grid(row=3, column=0, sticky="w", pady=3)
+        self.sugar_var = tk.StringVar(value="70% đường")
+        ttk.Combobox(box, textvariable=self.sugar_var, values=SUGAR_LEVELS, state="readonly").grid(
+            row=3, column=1, sticky="ew", padx=(4, 10), pady=3
+        )
+
+        ttk.Label(box, text="Đá:").grid(row=3, column=2, sticky="w", pady=3)
+        self.ice_var = tk.StringVar(value="70% đá")
+        ttk.Combobox(box, textvariable=self.ice_var, values=ICE_LEVELS, state="readonly").grid(
+            row=3, column=3, sticky="ew", padx=(4, 0), pady=3
+        )
+
+        # Hàng 5: Topping
+        ttk.Label(box, text="Topping:").grid(row=4, column=0, sticky="nw", pady=4)
+        top_frame = ttk.Frame(box, style="Card.TFrame")
+        top_frame.grid(row=4, column=1, columnspan=3, sticky="ew", padx=(4, 0), pady=4)
+        self.topping_vars = {}
+        for idx, (top_name, top_price) in enumerate(TOPPINGS.items()):
+            var = tk.BooleanVar(value=False)
+            self.topping_vars[top_name] = var
+            ttk.Checkbutton(
+                top_frame,
+                text=f"{top_name} (+{top_price // 1000}k)",
+                variable=var,
+                command=self._update_item_preview,
+            ).grid(row=idx // 3, column=idx % 3, sticky="w", padx=(0, 8), pady=1)
+
+        # Hàng 6: Ghi chú
+        ttk.Label(box, text="Ghi chú:").grid(row=5, column=0, sticky="w", pady=3)
+        self.note_var = tk.StringVar()
+        ttk.Entry(box, textvariable=self.note_var).grid(row=5, column=1, columnspan=3, sticky="ew", padx=(4, 0), pady=3)
+
+        # Hàng 7: Tạm tính & Nút thêm
+        footer = ttk.Frame(box, style="Card.TFrame")
+        footer.grid(row=6, column=0, columnspan=4, sticky="ew", pady=(8, 0))
+        self.preview_price_lbl = ttk.Label(footer, text="Tạm tính ly này: 35.000đ", style="Price.TLabel")
+        self.preview_price_lbl.pack(side="left")
+        ttk.Button(footer, text="➕ Thêm vào Bill", style="Primary.TButton", command=self.add_order).pack(side="right")
+
+        self._update_item_preview()
+
+    def _build_order_list(self, parent):
+        box = ttk.LabelFrame(parent, text=" 2. Danh sách món đã đặt ", padding=8)
+        box.grid(row=1, column=0, sticky="nsew")
+        box.rowconfigure(0, weight=1)
+        box.columnconfigure(0, weight=1)
+
+        cols = ("person", "drink", "detail", "price")
+        self.order_tree = ttk.Treeview(box, columns=cols, show="headings", selectmode="browse")
+        self.order_tree.heading("person", text="Người đặt")
+        self.order_tree.heading("drink", text="Món (Size)")
+        self.order_tree.heading("detail", text="Topping / Đường-Đá / Ghi chú")
+        self.order_tree.heading("price", text="Giá")
+
+        self.order_tree.column("person", width=95, anchor="w")
+        self.order_tree.column("drink", width=180, anchor="w")
+        self.order_tree.column("detail", width=210, anchor="w")
+        self.order_tree.column("price", width=85, anchor="e")
+
+        scroll = ttk.Scrollbar(box, orient="vertical", command=self.order_tree.yview)
+        self.order_tree.configure(yscrollcommand=scroll.set)
+        self.order_tree.grid(row=0, column=0, sticky="nsew")
+        scroll.grid(row=0, column=1, sticky="ns")
+
+        btn_bar = ttk.Frame(box, style="Card.TFrame")
+        btn_bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        self.order_count_lbl = ttk.Label(btn_bar, text="Tổng: 0 ly")
+        self.order_count_lbl.pack(side="left")
+        ttk.Button(btn_bar, text="🗑 Xóa món đang chọn", command=self.delete_selected_order).pack(side="right")
+
+    def _build_fee_settings(self, parent):
+        box = ttk.LabelFrame(parent, text=" 3. Phí ship, Giảm giá & Cách chia ", padding=10)
+        box.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        box.columnconfigure(1, weight=1)
+        box.columnconfigure(3, weight=1)
+
+        self.ship_var = tk.StringVar(value="0")
+        self.extra_var = tk.StringVar(value="0")
+        self.discount_var = tk.StringVar(value="0")
+        self.discount_type_var = tk.StringVar(value="VNĐ")
+        self.split_mode_var = tk.StringVar(value="Tỷ lệ giá món")
+        self.round_var = tk.StringVar(value="1.000đ")
+
+        for var in (self.ship_var, self.extra_var, self.discount_var):
+            var.trace_add("write", lambda *_: self._recalculate())
+
+        ttk.Label(box, text="Phí ship (VNĐ):").grid(row=0, column=0, sticky="w", pady=3)
+        ttk.Entry(box, textvariable=self.ship_var).grid(row=0, column=1, sticky="ew", padx=(4, 10), pady=3)
+
+        ttk.Label(box, text="Phụ phí (VNĐ):").grid(row=0, column=2, sticky="w", pady=3)
+        ttk.Entry(box, textvariable=self.extra_var).grid(row=0, column=3, sticky="ew", padx=(4, 0), pady=3)
+
+        ttk.Label(box, text="Giảm giá:").grid(row=1, column=0, sticky="w", pady=3)
+        disc_frame = ttk.Frame(box, style="Card.TFrame")
+        disc_frame.grid(row=1, column=1, sticky="ew", padx=(4, 10), pady=3)
+        disc_frame.columnconfigure(0, weight=1)
+        ttk.Entry(disc_frame, textvariable=self.discount_var).grid(row=0, column=0, sticky="ew")
+        cb_dt = ttk.Combobox(
+            disc_frame, textvariable=self.discount_type_var, values=["VNĐ", "%"], width=5, state="readonly"
+        )
+        cb_dt.grid(row=0, column=1, padx=(4, 0))
+        cb_dt.bind("<<ComboboxSelected>>", lambda *_: self._recalculate())
+
+        ttk.Label(box, text="Làm tròn:").grid(row=1, column=2, sticky="w", pady=3)
+        cb_round = ttk.Combobox(
+            box, textvariable=self.round_var, values=["Không", "500đ", "1.000đ"], state="readonly"
+        )
+        cb_round.grid(row=1, column=3, sticky="ew", padx=(4, 0), pady=3)
+        cb_round.bind("<<ComboboxSelected>>", lambda *_: self._recalculate())
+
+        ttk.Label(box, text="Cách chia phí/giảm:").grid(row=2, column=0, sticky="w", pady=3)
+        cb_split = ttk.Combobox(
+            box,
+            textvariable=self.split_mode_var,
+            values=["Tỷ lệ giá món", "Chia theo số ly", "Chia đều theo người"],
+            state="readonly",
+        )
+        cb_split.grid(row=2, column=1, columnspan=3, sticky="ew", padx=(4, 0), pady=3)
+        cb_split.bind("<<ComboboxSelected>>", lambda *_: self._recalculate())
+
+    def _build_bank_settings(self, parent):
+        box = ttk.LabelFrame(parent, text=" 4. Tài khoản Chủ Xị (VietQR) ", padding=8)
+        box.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        box.columnconfigure(1, weight=1)
+        box.columnconfigure(3, weight=1)
+
+        self.bank_var = tk.StringVar(value="MB")
+        self.acc_no_var = tk.StringVar()
+        self.acc_name_var = tk.StringVar()
+
+        ttk.Label(box, text="Ngân hàng:").grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Combobox(box, textvariable=self.bank_var, values=BANKS, width=10, state="readonly").grid(
+            row=0, column=1, sticky="ew", padx=(4, 10), pady=2
+        )
+
+        ttk.Label(box, text="Số TK:").grid(row=0, column=2, sticky="w", pady=2)
+        ttk.Entry(box, textvariable=self.acc_no_var).grid(row=0, column=3, sticky="ew", padx=(4, 0), pady=2)
+
+        ttk.Label(box, text="Tên chủ TK:").grid(row=1, column=0, sticky="w", pady=2)
+        ttk.Entry(box, textvariable=self.acc_name_var).grid(
+            row=1, column=1, columnspan=3, sticky="ew", padx=(4, 0), pady=2
+        )
+
+    def _build_summary_panel(self, parent):
+        box = ttk.LabelFrame(parent, text=" 5. Tổng kết chia tiền theo người ", padding=8)
+        box.grid(row=2, column=0, sticky="nsew")
+        box.rowconfigure(1, weight=1)
+        box.columnconfigure(0, weight=1)
+
+        # Thanh thống kê nhanh
+        stats = tk.Frame(box, bg="#FFF6EC", bd=1, relief="solid")
+        stats.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        self.stat_lbl = ttk.Label(
+            stats,
+            text="Tiền món: 0đ  |  Tổng bill: 0đ  |  Đã thu: 0đ  |  Còn thiếu: 0đ",
+            style="Stat.TLabel",
+            padding=(8, 6),
+        )
+        self.stat_lbl.pack(fill="x")
+
+        cols = ("person", "cups", "sub", "final", "status")
+        self.summary_tree = ttk.Treeview(box, columns=cols, show="headings", selectmode="browse")
+        self.summary_tree.heading("person", text="Người đặt")
+        self.summary_tree.heading("cups", text="Số ly")
+        self.summary_tree.heading("sub", text="Tiền món")
+        self.summary_tree.heading("final", text="Phải trả")
+        self.summary_tree.heading("status", text="Trạng thái")
+
+        self.summary_tree.column("person", width=110, anchor="w")
+        self.summary_tree.column("cups", width=55, anchor="center")
+        self.summary_tree.column("sub", width=95, anchor="e")
+        self.summary_tree.column("final", width=100, anchor="e")
+        self.summary_tree.column("status", width=105, anchor="center")
+        self.summary_tree.bind("<Double-1>", lambda *_: self.toggle_paid_status())
+
+        scroll = ttk.Scrollbar(box, orient="vertical", command=self.summary_tree.yview)
+        self.summary_tree.configure(yscrollcommand=scroll.set)
+        self.summary_tree.grid(row=1, column=0, sticky="nsew")
+        scroll.grid(row=1, column=1, sticky="ns")
+
+        # Các nút thao tác
+        actions = ttk.Frame(box, style="Card.TFrame")
+        actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        ttk.Button(actions, text="✅ Đã trả / Chưa trả", command=self.toggle_paid_status).pack(side="left", padx=(0, 6))
+        ttk.Button(actions, text="📱 Mở VietQR", command=self.open_vietqr).pack(side="left", padx=(0, 6))
+        ttk.Button(actions, text="🧾 Xem Bill", command=self.show_receipt_window).pack(side="right", padx=(6, 0))
+        ttk.Button(actions, text="📋 Copy Bill Zalo", style="Primary.TButton", command=self.copy_zalo_bill).pack(
+            side="right"
+        )
+
+    # ---------------- Logic nghiệp vụ ----------------
+
+    def _on_drink_selected(self, _event=None):
+        drink = self.drink_var.get()
+        if drink in MENU:
+            self.base_price_var.set(str(MENU[drink]))
+        self._update_item_preview()
+
+    def _current_item_price(self) -> int:
+        base = parse_money(self.base_price_var.get())
+        size_extra = SIZES.get(self.size_var.get(), 0)
+        topping_extra = sum(price for name, price in TOPPINGS.items() if self.topping_vars[name].get())
+        return base + size_extra + topping_extra
+
+    def _update_item_preview(self):
+        self.preview_price_lbl.config(text=f"Tạm tính ly này: {format_vnd(self._current_item_price())}")
+
+    def add_order(self):
+        person = self.person_var.get().strip()
+        drink = self.drink_var.get().strip()
+        if not person:
+            messagebox.showwarning("Thiếu thông tin", "Vui lòng nhập tên người đặt.")
+            return
+        if not drink:
+            messagebox.showwarning("Thiếu thông tin", "Vui lòng chọn hoặc nhập tên món.")
+            return
+
+        selected_toppings = [name for name, var in self.topping_vars.items() if var.get()]
+        price = self._current_item_price()
+
+        order = {
+            "id": self.next_id,
+            "person": person,
+            "drink": drink,
+            "size": self.size_var.get(),
+            "sugar": self.sugar_var.get(),
+            "ice": self.ice_var.get(),
+            "toppings": selected_toppings,
+            "note": self.note_var.get().strip(),
+            "price": price,
+        }
+        self.next_id += 1
+        self.orders.append(order)
+
+        # Reset nhanh topping và ghi chú cho lần nhập tiếp theo
+        for var in self.topping_vars.values():
+            var.set(False)
+        self.note_var.set("")
+        self._update_item_preview()
+
+        self._refresh_order_tree()
+        self._recalculate()
+
+    def delete_selected_order(self):
+        selected = self.order_tree.selection()
+        if not selected:
+            messagebox.showinfo("Thông báo", "Hãy chọn một món trong danh sách để xóa.")
+            return
+        order_id = int(selected[0])
+        self.orders = [o for o in self.orders if o["id"] != order_id]
+        self._refresh_order_tree()
+        self._recalculate()
+
+    def _refresh_order_tree(self):
+        self.order_tree.delete(*self.order_tree.get_children())
+        for o in self.orders:
+            parts = []
+            if o["toppings"]:
+                parts.append(", ".join(o["toppings"]))
+            parts.append(f"{o['sugar']} / {o['ice']}")
+            if o["note"]:
+                parts.append(f"Note: {o['note']}")
+            self.order_tree.insert(
+                "",
+                "end",
+                iid=str(o["id"]),
+                values=(o["person"], f"{o['drink']} ({o['size']})", " | ".join(parts), format_vnd(o["price"])),
+            )
+        self.order_count_lbl.config(text=f"Tổng: {len(self.orders)} ly")
+
+    def _get_round_step(self) -> int:
+        val = self.round_var.get()
+        if val == "500đ":
+            return 500
+        if val == "1.000đ":
+            return 1000
+        return 0
+
+    def _recalculate(self):
+        ship = parse_money(self.ship_var.get())
+        extra = parse_money(self.extra_var.get())
+        disc_raw = parse_money(self.discount_var.get())
+        disc_type = self.discount_type_var.get()
+        split_mode = self.split_mode_var.get()
+        roun
